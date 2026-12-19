@@ -96,7 +96,7 @@ func cmdCheck(args []string) {
 		}
 	}
 
-	runOnce := func() checker.Report {
+	runOnce := func(ctx context.Context) checker.Report {
 		crlBundle := defaultCRLCABundle(*crlCABundle, *caBundle)
 		insecureSources := map[string]bool{}
 		if *crlInsecure {
@@ -104,7 +104,7 @@ func cmdCheck(args []string) {
 				insecureSources[source] = true
 			}
 		}
-		return checker.Run(context.Background(), host, address, checker.Options{
+		return checker.Run(ctx, host, address, checker.Options{
 			WarnDays:           *warnDays,
 			CriticalDays:       *criticalDays,
 			Timeout:            *timeout,
@@ -119,20 +119,16 @@ func cmdCheck(args []string) {
 		})
 	}
 	if watchCfg.Enabled {
-		err := watchLoop(watchCfg, format, func() (any, bool, error) {
-			report := runOnce()
-			return []checker.Report{report}, exitForReports([]checker.Report{report}, *failOn) == 0, nil
+		runWatch(watchCfg, format, func(ctx context.Context) (any, int) {
+			reports := []checker.Report{runOnce(ctx)}
+			return reports, exitForReports(reports, *failOn)
 		}, func(v any) {
-			reports := v.([]checker.Report)
-			printReports(reports, outputRaw)
+			printReports(v.([]checker.Report), outputRaw)
 		})
-		if err != nil {
-			fatal(err.Error())
-		}
 		return
 	}
 
-	report := runOnce()
+	report := runOnce(context.Background())
 	if strings.TrimSpace(*htmlOut) != "" {
 		if err := writeReportsHTML(*htmlOut, "certops check", []checker.Report{report}); err != nil {
 			fatal(err.Error())

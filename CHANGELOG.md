@@ -18,6 +18,14 @@ Semantic Versioning.
 
 ### Fixed
 
+- `--watch --yaml` now starts every round with a `---` document separator, so
+  multi-round output parses as a YAML stream
+- a plain `--watch` that stops at `--max-iterations` or `--watch-timeout` now
+  exits with the last completed round's exit code instead of 0; an unhealthy
+  `--until-ok` watch reports the same error and exits with that round's code
+  (1) instead of 2
+- SIGINT/SIGTERM end a watch cleanly with the last completed round's exit
+  code; a round cut short by the signal is discarded
 - replaced deprecated X.509 CRL and certificate-pool APIs and removed dead
   formatting helpers found by Staticcheck
 
