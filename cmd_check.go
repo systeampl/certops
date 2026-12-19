@@ -182,6 +182,7 @@ func printRawReport(report checker.Report) {
 		{"certificate", "public_key", certificateKeyCell(report), certificateCryptoStatus(report)},
 		{"certificate", "signature", emptyDash(report.Certificate.SignatureAlgorithm), certificateCryptoStatus(report)},
 		{"certificate", "chain_length", strconv.Itoa(len(report.Chain)), "info"},
+		{"certificate", "ca_keys", caKeysCell(report), caKeysStatus(report)},
 		{"tls", "negotiated", emptyDash(report.TLS.NegotiatedVersion) + " / " + emptyDash(report.TLS.CipherSuite), "info"},
 		{"tls", "versions", strings.Join(report.TLS.SupportedVersions, ", "), tlsVersionsStatus(report)},
 		{"tls", "alpn", emptyDash(report.TLS.ALPN), "info"},
@@ -215,6 +216,36 @@ func certificateCryptoStatus(report checker.Report) string {
 		}
 	}
 	return statusColor("ok")
+}
+
+func caKeysCell(report checker.Report) string {
+	if caKeysSeverity(report) != "ok" {
+		return "P-256 CA key"
+	}
+	if len(report.Chain) < 2 {
+		return "-"
+	}
+	return "no P-256 CA key"
+}
+
+func caKeysStatus(report checker.Report) string {
+	return statusColor(caKeysSeverity(report))
+}
+
+func caKeysSeverity(report checker.Report) string {
+	status := "ok"
+	for _, finding := range report.Findings {
+		if finding.Scope != checker.ScopeChain {
+			continue
+		}
+		if finding.Severity == "critical" {
+			return "critical"
+		}
+		if finding.Severity == "warn" {
+			status = "warn"
+		}
+	}
+	return status
 }
 
 func ocspCell(report checker.Report) string {

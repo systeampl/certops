@@ -5,6 +5,13 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `check` and `scan` report a `warn` finding (scope `chain`) and a `ca_keys`
+  table row when a CA certificate in the served chain uses an ECDSA P-256 key,
+  ahead of Chrome's announced distrust of P-256 CA keys on 2027-03-15; a
+  P-256 leaf key alone does not trigger it
+
 ### Changed
 
 - moved the public Go module namespace to `github.com/systeampl/certops`
