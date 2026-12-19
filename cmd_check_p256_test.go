@@ -22,6 +22,14 @@ func TestCAKeysRowFollowsChainFindings(t *testing.T) {
 	if got := caKeysSeverity(warned); got != "warn" || caKeysCell(warned) != "P-256 CA key" {
 		t.Fatalf("warned row = %q / %q", caKeysCell(warned), got)
 	}
+	private := checker.Report{
+		Status:   "ok",
+		Chain:    chain,
+		Findings: []checker.Finding{{Severity: checker.SeverityInfo, Scope: checker.ScopeChain, Message: "not publicly trusted"}},
+	}
+	if got := caKeysSeverity(private); got != "info" || caKeysCell(private) != "P-256 CA key (not publicly trusted, not affected)" {
+		t.Fatalf("private row = %q / %q", caKeysCell(private), got)
+	}
 	if got := caKeysCell(checker.Report{Chain: chain[:1]}); got != "-" {
 		t.Fatalf("leaf-only row = %q", got)
 	}

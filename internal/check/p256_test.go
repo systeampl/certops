@@ -93,14 +93,32 @@ func p256Findings(chain []*x509.Certificate) []Finding {
 	return report.Findings
 }
 
-func TestP256CAKeysIntermediateWarns(t *testing.T) {
-	chain, _ := p256TestChain(t, "rsa", "p256", "p384")
-	findings := p256Findings(chain[:2])
-	if len(findings) != 1 {
-		t.Fatalf("findings = %+v", findings)
+// trustPublicly makes the given roots the public root pool for one test.
+func trustPublicly(t *testing.T, roots ...*x509.Certificate) {
+	t.Helper()
+	pool := x509.NewCertPool()
+	for _, root := range roots {
+		pool.AddCert(root)
 	}
-	f := findings[0]
-	if f.Severity != SeverityWarn || f.Scope != ScopeChain || !strings.Contains(f.Message, "(Test Intermediate)") || !strings.Contains(f.Message, "without P-256 CA keys") {
+	previous := publicRootPool
+	publicRootPool = pool
+	t.Cleanup(func() { publicRootPool = previous })
+}
+
+func onlyChainFinding(t *testing.T, findings []Finding, severity string) Finding {
+	t.Helper()
+	if len(findings) != 1 || findings[0].Severity != severity || findings[0].Scope != ScopeChain {
+		t.Fatalf("want one %s chain finding, got %+v", severity, findings)
+	}
+	return findings[0]
+}
+
+func TestP256CAKeysPublicIntermediateWarns(t *testing.T) {
+	chain, _ := p256TestChain(t, "rsa", "p256", "p384")
+	trustPublicly(t, chain[2])
+	findings := p256Findings(chain[:2])
+	f := onlyChainFinding(t, findings, SeverityWarn)
+	if !strings.Contains(f.Message, "(Test Intermediate)") || !strings.Contains(f.Message, "without P-256 CA keys") {
 		t.Fatalf("finding = %+v", f)
 	}
 	if aggregateStatus(findings) != "warn" {
@@ -108,21 +126,41 @@ func TestP256CAKeysIntermediateWarns(t *testing.T) {
 	}
 }
 
-func TestP256CAKeysIntermediateAndLeafWarns(t *testing.T) {
+func TestP256CAKeysPublicIntermediateAndLeafWarnsOnce(t *testing.T) {
 	chain, _ := p256TestChain(t, "p256", "p256", "rsa")
-	if findings := p256Findings(chain); len(findings) != 1 || !strings.Contains(findings[0].Message, "(Test Intermediate)") {
-		t.Fatalf("findings = %+v", findings)
+	trustPublicly(t, chain[2])
+	if f := onlyChainFinding(t, p256Findings(chain), SeverityWarn); !strings.Contains(f.Message, "(Test Intermediate)") || strings.Contains(f.Message, "api.example.test") {
+		t.Fatalf("finding = %+v", f)
 	}
 }
 
-func TestP256CAKeysServedRootWarns(t *testing.T) {
+func TestP256CAKeysPublicRootWarnsEvenWhenNotServed(t *testing.T) {
 	chain, _ := p256TestChain(t, "rsa", "p384", "p256")
-	if findings := p256Findings(chain); len(findings) != 1 || !strings.Contains(findings[0].Message, "(Test Root)") {
-		t.Fatalf("findings = %+v", findings)
+	trustPublicly(t, chain[2])
+	for name, served := range map[string][]*x509.Certificate{"served root": chain, "root not served": chain[:2]} {
+		t.Run(name, func(t *testing.T) {
+			if f := onlyChainFinding(t, p256Findings(served), SeverityWarn); !strings.Contains(f.Message, "(Test Root)") {
+				t.Fatalf("finding = %+v", f)
+			}
+		})
 	}
 }
 
-func TestP256CAKeysNoWarning(t *testing.T) {
+func TestP256CAKeysPrivatePKIIsInfoOnly(t *testing.T) {
+	chain, _ := p256TestChain(t, "rsa", "p256", "p256")
+	other, _ := p256TestChain(t, "rsa", "rsa", "rsa")
+	trustPublicly(t, other[2])
+	findings := p256Findings(chain)
+	f := onlyChainFinding(t, findings, SeverityInfo)
+	if !strings.Contains(f.Message, "not publicly trusted") || !strings.Contains(f.Message, "Test Intermediate, Test Root") {
+		t.Fatalf("finding = %+v", f)
+	}
+	if aggregateStatus(findings) != "ok" {
+		t.Fatalf("status = %s", aggregateStatus(findings))
+	}
+}
+
+func TestP256CAKeysNoFinding(t *testing.T) {
 	cases := map[string][3]string{
 		"p384 CA":              {"p256", "p384", "p384"},
 		"rsa CA":               {"rsa", "rsa", "rsa"},
@@ -132,6 +170,7 @@ func TestP256CAKeysNoWarning(t *testing.T) {
 	for name, kinds := range cases {
 		t.Run(name, func(t *testing.T) {
 			chain, _ := p256TestChain(t, kinds[0], kinds[1], kinds[2])
+			trustPublicly(t, chain[2])
 			if findings := p256Findings(chain); len(findings) != 0 {
 				t.Fatalf("findings = %+v", findings)
 			}
@@ -156,9 +195,8 @@ func TestP256CAKeysIgnoresMissingAndNonCACertificates(t *testing.T) {
 	}
 }
 
-func TestRunReportsP256IntermediateAsWarning(t *testing.T) {
-	chain, leafKey := p256TestChain(t, "rsa", "p256", "rsa")
-	serverName := chain[0].Subject.CommonName
+func serveP256TestChain(t *testing.T, chain []*x509.Certificate, leafKey crypto.Signer) string {
+	t.Helper()
 	certificate := tls.Certificate{Certificate: [][]byte{chain[0].Raw, chain[1].Raw}, PrivateKey: leafKey}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -175,28 +213,60 @@ func TestRunReportsP256IntermediateAsWarning(t *testing.T) {
 		_ = server.Serve(tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}))
 	}()
 	t.Cleanup(func() { _ = server.Close() })
+	return listener.Addr().String()
+}
 
-	caPath := filepath.Join(t.TempDir(), "root.pem")
-	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: chain[2].Raw}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	report := Run(context.Background(), serverName, listener.Addr().String(), Options{CABundle: caPath, Timeout: 2 * time.Second})
-	if !report.Certificate.Trusted {
-		t.Fatalf("chain not trusted: %+v", report.Findings)
-	}
-	var p256 []Finding
+func chainFindings(t *testing.T, report Report) []Finding {
+	t.Helper()
+	var out []Finding
 	for _, finding := range report.Findings {
 		if finding.Scope == ScopeChain {
-			p256 = append(p256, finding)
+			out = append(out, finding)
 		}
 		if finding.Severity == SeverityCritical {
 			t.Fatalf("unexpected critical finding: %+v", finding)
 		}
 	}
-	if len(p256) != 1 || p256[0].Severity != SeverityWarn || !strings.Contains(p256[0].Message, "Test Intermediate") {
-		t.Fatalf("P-256 findings = %+v", p256)
+	return out
+}
+
+func TestRunReportsPublicP256IntermediateAsWarning(t *testing.T) {
+	chain, leafKey := p256TestChain(t, "rsa", "p256", "rsa")
+	trustPublicly(t, chain[2])
+	address := serveP256TestChain(t, chain, leafKey)
+	report := Run(context.Background(), chain[0].Subject.CommonName, address, Options{Timeout: 2 * time.Second})
+	if !report.Certificate.Trusted {
+		t.Fatalf("chain not trusted: %+v", report.Findings)
+	}
+	if f := onlyChainFinding(t, chainFindings(t, report), SeverityWarn); !strings.Contains(f.Message, "Test Intermediate") {
+		t.Fatalf("finding = %+v", f)
 	}
 	if report.Status != "warn" {
 		t.Fatalf("status = %s, findings = %+v", report.Status, report.Findings)
+	}
+}
+
+func TestRunPrivatePKIWithCABundleDoesNotWarnForP256CA(t *testing.T) {
+	chain, leafKey := p256TestChain(t, "rsa", "p256", "p256")
+	public, _ := p256TestChain(t, "rsa", "rsa", "rsa")
+	trustPublicly(t, public[2])
+	address := serveP256TestChain(t, chain, leafKey)
+	caPath := filepath.Join(t.TempDir(), "root.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: chain[2].Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := Run(context.Background(), chain[0].Subject.CommonName, address, Options{CABundle: caPath, Timeout: 2 * time.Second})
+	if !report.Certificate.Trusted {
+		t.Fatalf("chain not trusted by CA bundle: %+v", report.Findings)
+	}
+	onlyChainFinding(t, chainFindings(t, report), SeverityInfo)
+	withoutChain := Report{}
+	for _, finding := range report.Findings {
+		if finding.Scope != ScopeChain {
+			withoutChain.Findings = append(withoutChain.Findings, finding)
+		}
+	}
+	if report.Status != aggregateStatus(withoutChain.Findings) {
+		t.Fatalf("P-256 info note changed status: %s vs %s", report.Status, aggregateStatus(withoutChain.Findings))
 	}
 }

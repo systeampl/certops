@@ -195,7 +195,7 @@ func Run(ctx context.Context, host, address string, opts Options) Report {
 	}
 	checkCertificateCrypto(&report, leaf, keyBits)
 	checkP256CAKeys(&report, state.PeerCertificates)
-	_, systemTrustErr := leaf.Verify(x509.VerifyOptions{DNSName: host, Intermediates: intermediates(state.PeerCertificates)})
+	_, systemTrustErr := leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: publicRootPool, Intermediates: intermediates(state.PeerCertificates)})
 	if opts.CABundle != "" {
 		if err := verifyWithCABundle(leaf, state.PeerCertificates, host, opts.CABundle); err != nil {
 			report.Certificate.Trusted = false

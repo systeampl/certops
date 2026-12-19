@@ -219,7 +219,10 @@ func certificateCryptoStatus(report checker.Report) string {
 }
 
 func caKeysCell(report checker.Report) string {
-	if caKeysSeverity(report) != "ok" {
+	switch severity := caKeysSeverity(report); severity {
+	case "info":
+		return "P-256 CA key (not publicly trusted, not affected)"
+	case "warn", "critical":
 		return "P-256 CA key"
 	}
 	if len(report.Chain) < 2 {
@@ -243,6 +246,9 @@ func caKeysSeverity(report checker.Report) string {
 		}
 		if finding.Severity == "warn" {
 			status = "warn"
+		}
+		if finding.Severity == "info" && status == "ok" {
+			status = "info"
 		}
 	}
 	return status
