@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	checker "github.com/systeampl/certops/internal/check"
 )
 
 type fakeWatchClock struct {
@@ -18,6 +22,9 @@ type fakeWatchClock struct {
 	sleeps        int
 	cancel        context.CancelFunc
 	cancelOnSleep int
+	// expire fires the --watch-timeout context; the fake never fires it on
+	// its own.
+	expire context.CancelFunc
 }
 
 func (c *fakeWatchClock) clock() watchClock {
@@ -31,6 +38,11 @@ func (c *fakeWatchClock) clock() watchClock {
 			}
 			c.now = c.now.Add(d)
 			return true
+		},
+		withTimeout: func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+			timeoutCtx, cancel := context.WithCancel(ctx)
+			c.expire = cancel
+			return timeoutCtx, cancel
 		},
 	}
 }
@@ -120,6 +132,124 @@ func TestWatchLoopDiscardsIterationCutShortByCancel(t *testing.T) {
 	code, err := watchLoop(ctx, watchConfig{Enabled: true, Interval: time.Second}, newFakeClock().clock(), run, func(int, time.Time, any, int) { emitted++ })
 	if err != nil || code != 1 || emitted != 1 {
 		t.Fatalf("code=%d err=%v emitted=%d", code, err, emitted)
+	}
+}
+
+// expiringRun returns the given codes in order; on call expireOn it fires the
+// fake watch timeout mid-round and returns code 0 as a would-be clean result.
+func expiringRun(clock *fakeWatchClock, expireOn int, codes ...int) watchRun {
+	calls := 0
+	return func(context.Context) (any, int) {
+		calls++
+		if calls == expireOn {
+			clock.expire()
+			return nil, 0
+		}
+		return nil, codes[calls-1]
+	}
+}
+
+func TestWatchLoopTimeoutMidRoundDiscardsRound(t *testing.T) {
+	cases := []struct {
+		name    string
+		untilOK bool
+		codes   []int
+		code    int
+		err     string
+		emitted int
+	}{
+		{name: "plain keeps last completed code", codes: []int{1}, code: 1, emitted: 1},
+		{name: "until-ok unhealthy", untilOK: true, codes: []int{1}, code: 1, err: "condition not healthy before timeout", emitted: 1},
+		{name: "no completed round", code: 2, err: "watch timeout reached before the first round completed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newFakeClock()
+			emitted := 0
+			run := expiringRun(clock, len(tc.codes)+1, tc.codes...)
+			cfg := watchConfig{Enabled: true, UntilOK: tc.untilOK, Interval: time.Second, Timeout: time.Hour}
+			code, err := watchLoop(context.Background(), cfg, clock.clock(), run, func(int, time.Time, any, int) { emitted++ })
+			gotErr := ""
+			if err != nil {
+				gotErr = err.Error()
+			}
+			if code != tc.code || gotErr != tc.err || emitted != tc.emitted {
+				t.Fatalf("code=%d err=%q emitted=%d", code, gotErr, emitted)
+			}
+		})
+	}
+}
+
+// stallingTLSServer accepts TCP connections and never answers the TLS
+// handshake, like a target with a hung TLS stack.
+func stallingTLSServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	return ln.Addr().String()
+}
+
+func TestWatchTimeoutCancelsSlowTLSRound(t *testing.T) {
+	address := stallingTLSServer(t)
+	run := func(ctx context.Context) (any, int) {
+		reports := []checker.Report{checker.Run(ctx, "localhost", address, checker.Options{Timeout: time.Minute})}
+		return reports, exitForReports(reports, "warn")
+	}
+	emitted := 0
+	start := time.Now()
+	code, err := watchLoop(context.Background(), watchConfig{Enabled: true, Interval: time.Second, Timeout: 200 * time.Millisecond}, realWatchClock(), run, func(int, time.Time, any, int) { emitted++ })
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("watch ran %s past a 200ms --watch-timeout", elapsed)
+	}
+	if code != 2 || err == nil || err.Error() != "watch timeout reached before the first round completed" || emitted != 0 {
+		t.Fatalf("code=%d err=%v emitted=%d", code, err, emitted)
+	}
+}
+
+func TestWatchTimeoutCancelsSlowSecondRound(t *testing.T) {
+	for _, untilOK := range []bool{false, true} {
+		calls, emitted := 0, 0
+		run := func(ctx context.Context) (any, int) {
+			calls++
+			if calls == 1 {
+				return nil, 1
+			}
+			<-ctx.Done()
+			return nil, 0
+		}
+		start := time.Now()
+		cfg := watchConfig{Enabled: true, UntilOK: untilOK, Interval: 10 * time.Millisecond, Timeout: 200 * time.Millisecond}
+		code, err := watchLoop(context.Background(), cfg, realWatchClock(), run, func(int, time.Time, any, int) { emitted++ })
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("untilOK=%v: watch ran %s past a 200ms --watch-timeout", untilOK, elapsed)
+		}
+		if code != 1 || calls != 2 || emitted != 1 || (err != nil) != untilOK {
+			t.Fatalf("untilOK=%v: code=%d err=%v calls=%d emitted=%d", untilOK, code, err, calls, emitted)
+		}
 	}
 }
 

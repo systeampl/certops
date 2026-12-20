@@ -26,6 +26,10 @@ Semantic Versioning.
   (1) instead of 2
 - SIGINT/SIGTERM end a watch cleanly with the last completed round's exit
   code; a round cut short by the signal is discarded
+- `--watch-timeout` now bounds the whole watch: it cancels a round that is
+  still running (dial, DNS, TLS handshake, HTTP and CRL fetches) and discards
+  it; the watch exits with the last completed round's code, or 2 with an
+  error if no round completed before the timeout
 - replaced deprecated X.509 CRL and certificate-pool APIs and removed dead
   formatting helpers found by Staticcheck
 

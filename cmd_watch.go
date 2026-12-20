@@ -47,14 +47,18 @@ type watchRun func(ctx context.Context) (any, int)
 type watchEmit func(iteration int, at time.Time, result any, exitCode int)
 
 // watchClock abstracts time so the loop can be tested without real sleeps.
+// withTimeout derives the context that is canceled when --watch-timeout
+// elapses; every round and every sleep runs under it.
 type watchClock struct {
-	now   func() time.Time
-	sleep func(ctx context.Context, d time.Duration) bool
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) bool
+	withTimeout func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func realWatchClock() watchClock {
 	return watchClock{
-		now: time.Now,
+		now:         time.Now,
+		withTimeout: context.WithTimeout,
 		sleep: func(ctx context.Context, d time.Duration) bool {
 			timer := time.NewTimer(d)
 			defer timer.Stop()
@@ -71,22 +75,43 @@ func realWatchClock() watchClock {
 // watchLoop reruns the check until it is interrupted, reaches --max-iterations
 // or --watch-timeout, or (with --until-ok) becomes healthy. It returns the exit
 // code of the last completed iteration and, for an --until-ok watch that ended
-// unhealthy, an error describing why. An iteration cut short by cancellation is
-// discarded so its partial results never reach the output.
+// unhealthy, an error describing why. --watch-timeout bounds the whole watch:
+// it also cancels a round that is still running. An iteration cut short by a
+// signal or by the timeout is discarded so its partial results never reach the
+// output. A timeout before any round completed exits 2 with an error.
 func watchLoop(ctx context.Context, cfg watchConfig, clock watchClock, run watchRun, emit watchEmit) (int, error) {
+	watchCtx := ctx
 	deadline := time.Time{}
 	if cfg.Timeout > 0 {
 		deadline = clock.now().Add(cfg.Timeout)
+		var cancel context.CancelFunc
+		watchCtx, cancel = clock.withTimeout(ctx, cfg.Timeout)
+		defer cancel()
 	}
 	lastCode := 0
 	iteration := 0
-	for {
+	// stopped reports how the watch ends when watchCtx is done: a signal keeps
+	// the last completed round's code, the timeout is reported like a deadline
+	// reached between rounds.
+	stopped := func() (int, error) {
 		if ctx.Err() != nil {
 			return lastCode, nil
 		}
-		result, code := run(ctx)
-		if ctx.Err() != nil {
-			return lastCode, nil
+		if iteration == 0 {
+			return 2, fmt.Errorf("watch timeout reached before the first round completed")
+		}
+		if cfg.UntilOK && lastCode != 0 {
+			return lastCode, fmt.Errorf("condition not healthy before timeout")
+		}
+		return lastCode, nil
+	}
+	for {
+		if watchCtx.Err() != nil {
+			return stopped()
+		}
+		result, code := run(watchCtx)
+		if watchCtx.Err() != nil {
+			return stopped()
 		}
 		iteration++
 		lastCode = code
@@ -107,8 +132,8 @@ func watchLoop(ctx context.Context, cfg watchConfig, clock watchClock, run watch
 			}
 			return code, nil
 		}
-		if !clock.sleep(ctx, cfg.Interval) {
-			return lastCode, nil
+		if !clock.sleep(watchCtx, cfg.Interval) {
+			return stopped()
 		}
 	}
 }
