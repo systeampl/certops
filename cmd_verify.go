@@ -57,23 +57,20 @@ func cmdVerify(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	runOnce := func() verify.Report {
-		return verify.Run(context.Background(), *file, spec, normalizeTarget)
+	runOnce := func(ctx context.Context) verify.Report {
+		return verify.Run(ctx, *file, spec, normalizeTarget)
 	}
 	if watchCfg.Enabled {
-		err := watchLoop(watchCfg, format, func() (any, bool, error) {
-			report := runOnce()
-			return report, exitForVerify(report, *failOn) == 0, nil
+		runWatch(watchCfg, format, func(ctx context.Context) (any, int) {
+			report := runOnce(ctx)
+			return report, exitForVerify(report, *failOn)
 		}, func(v any) {
 			printVerifyReport(v.(verify.Report), outputRaw)
 		})
-		if err != nil {
-			fatal(err.Error())
-		}
 		return
 	}
 
-	report := runOnce()
+	report := runOnce(context.Background())
 	if strings.TrimSpace(*htmlOut) != "" {
 		if err := writeVerifyHTML(*htmlOut, report); err != nil {
 			fatal(err.Error())
