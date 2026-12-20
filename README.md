@@ -33,6 +33,7 @@ only report state. Commands that change trust stores require explicit `--yes`.
 - Declarative `certops.yaml` with CA providers, inventory, trust targets, and services.
 - CA provider checks for Smallstep, Vault PKI, CFSSL-compatible APIs, and generic PEM bundles or URLs.
 - TLS endpoint checks for expiry, SAN/hostname match, chain trust, public-key and signature strength, TLS versions/cipher, ALPN, cryptographically validated OCSP stapling, redirects, and effective HSTS.
+- A `warn` finding when a publicly trusted chain (one that verifies against the system roots) has a CA certificate with an ECDSA P-256 key, including a root the server did not send. Chrome has announced it will stop trusting such chains on 2027-03-15. A P-256 leaf key alone does not trigger it, and a P-256 CA in a private PKI chain (trusted only through `--ca-bundle`, or not trusted) gets an `info` note that does not change the status.
 - Signed CRL validation for explicit sources and opt-in certificate distribution points, including `thisUpdate`, `nextUpdate`, CRL number, freshness, and revoked serials.
 - Drift reports that compare configured PKI state with live CA and service checks.
 - Local trust-store plan, verify, and install for CA bundles.

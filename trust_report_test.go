@@ -38,7 +38,7 @@ func TestWriteTempBundleUsesPrivateUniqueFile(t *testing.T) {
 	if first == second {
 		t.Fatalf("temporary paths must be unique: %s", first)
 	}
-	if filepath.Dir(first) != os.TempDir() {
+	if filepath.Dir(first) != filepath.Clean(os.TempDir()) {
 		t.Fatalf("temporary file directory = %s", filepath.Dir(first))
 	}
 	info, err := os.Stat(first)
